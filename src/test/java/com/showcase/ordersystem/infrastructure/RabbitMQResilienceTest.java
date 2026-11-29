@@ -1,6 +1,10 @@
 package com.showcase.ordersystem.infrastructure;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.testcontainers.containers.RabbitMQContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -17,14 +21,15 @@ import java.time.Duration;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.context.annotation.Import;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Assumptions;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        // The test profile keeps listeners off; this test needs a consumer that fails
+        "spring.rabbitmq.listener.simple.auto-startup=true",
+        "spring.rabbitmq.listener.simple.retry.initial-interval=100ms",
+        "spring.rabbitmq.listener.simple.retry.multiplier=1"
+})
 @ActiveProfiles("test")
+@Testcontainers
 @Import({RabbitMQResilienceTest.FlakyListener.class, RabbitMQResilienceTest.DlqConsumer.class})
 class RabbitMQResilienceTest {
 
@@ -34,14 +39,9 @@ class RabbitMQResilienceTest {
     @Autowired
     DlqConsumer dlqConsumer;
 
-    @BeforeEach
-    void checkRabbitMQAvailable() {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("localhost", 5672), 500);
-        } catch (IOException e) {
-            Assumptions.assumeTrue(false, "RabbitMQ broker is not running on localhost:5672. Skipping live RabbitMQ test.");
-        }
-    }
+    @Container
+    @ServiceConnection
+    static RabbitMQContainer rabbit = new RabbitMQContainer("rabbitmq:3.13-management-alpine");
 
     @Test
     void shouldSendToDlqAfterRetryExhaustion() {

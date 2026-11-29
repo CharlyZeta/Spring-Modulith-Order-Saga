@@ -4,6 +4,10 @@ import com.showcase.ordersystem.shared.OrderCompletedEvent;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.testcontainers.containers.RabbitMQContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 import org.slf4j.MDC;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -23,14 +27,10 @@ import static org.awaitility.Awaitility.await;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Assumptions;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 
 @SpringBootTest(properties = "spring.rabbitmq.listener.simple.auto-startup=true")
 @ActiveProfiles("test")
+@Testcontainers
 @org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
 @Import(RabbitMQTracingTest.TracingListener.class)
 class RabbitMQTracingTest {
@@ -47,14 +47,9 @@ class RabbitMQTracingTest {
     @Autowired
     io.micrometer.tracing.Tracer tracer;
 
-    @BeforeEach
-    void checkRabbitMQAvailable() {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("localhost", 5672), 500);
-        } catch (IOException e) {
-            Assumptions.assumeTrue(false, "RabbitMQ broker is not running on localhost:5672. Skipping live RabbitMQ test.");
-        }
-    }
+    @Container
+    @ServiceConnection
+    static RabbitMQContainer rabbit = new RabbitMQContainer("rabbitmq:3.13-management-alpine");
 
     @Test
     void shouldPropagateTraceIdToRabbitMQ() {
@@ -85,10 +80,9 @@ class RabbitMQTracingTest {
             
             System.out.println("ASSERTING: SENDER=" + originalTraceId + " RECEIVER=" + receivedId);
             
-            // If the first 8 characters match, they are part of the same trace/observation 
-            assertThat(receivedId.substring(0, 8))
-                .as("TraceID prefix should match (propagation confirmed)")
-                .isEqualTo(originalTraceId.substring(0, 8));
+            assertThat(receivedId)
+                .as("listener runs in the sender's trace (traceparent propagated through RabbitMQ)")
+                .isEqualTo(originalTraceId);
         });
     }
 
