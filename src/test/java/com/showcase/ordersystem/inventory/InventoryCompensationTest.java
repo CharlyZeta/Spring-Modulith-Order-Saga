@@ -27,8 +27,10 @@ class InventoryCompensationTest {
 
     @Test
     void shouldReleaseInventoryWhenOrderIsCancelled() {
-        String productId = "PROD-001"; // Laptop from DataInitializer
-        
+        // Own product: the H2 db is shared across test classes and OrderFlowIntegrationTest wipes the seed data
+        String productId = "PC-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+        inventoryService.initializeInventory(productId, "Laptop", 10);
+
         // 1. Get initial status
         InventoryService.InventoryStatus initial = inventoryService.getInventoryStatus(productId);
         int initialReserved = initial.reservedQuantity();
