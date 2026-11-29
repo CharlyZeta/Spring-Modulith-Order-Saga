@@ -38,7 +38,7 @@ class NotificationResilienceIntegrationTest {
     @Test
     void shouldSendToQueueSuccessfully() {
         // Creamos un mensaje que simulará ser una notificación
-        NotificationService.NotificationMessage message = new NotificationService.NotificationMessage(
+        NotificationMessage message = new NotificationMessage(
                 "CUST-TEST", "test@test.com", "Test Queue", "Testing basic connectivity", Instant.now()
         );
 

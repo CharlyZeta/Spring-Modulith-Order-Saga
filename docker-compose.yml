@@ -37,6 +37,24 @@ services:
     networks:
       - order-network
 
+  # Only with: docker compose --profile kafka up -d  (and run the app with the "kafka" Spring profile)
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: orderdb-kafka
+    profiles: ["kafka"]
+    ports:
+      - "9092:9092"    # single-node KRaft, advertised as localhost:9092
+    networks:
+      - order-network
+
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: orderdb-zipkin
+    ports:
+      - "9411:9411"
+    networks:
+      - order-network
+
 volumes:
   postgres_data:
   rabbitmq_data:

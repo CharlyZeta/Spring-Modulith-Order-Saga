@@ -1,6 +1,14 @@
+app:
+  messaging:
+    # rabbitmq (default) | kafka -- the "kafka" profile switches it
+    broker: rabbitmq
+
 spring:
   application:
     name: modular-order-system
+  autoconfigure:
+    # Only the selected broker is wired; application-kafka.yml swaps this for RabbitAutoConfiguration
+    exclude: org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration
   threads:
     virtual:
       enabled: true
@@ -42,6 +50,8 @@ spring:
     events:
       jpa:
         enabled: true
+      # Listeners that failed (e.g. broker down) are retried on the next start
+      republish-outstanding-events-on-restart: true
 
 server:
   port: 8080

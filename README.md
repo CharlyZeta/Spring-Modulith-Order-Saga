@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-37%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-40%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 
@@ -157,7 +157,28 @@ El sistema implementa **Micrometer Tracing**, **Brave** y **Zipkin** con propaga
 
 ---
 
-## 📜 5. API Documentation & Swagger UI
+## 🔌 5. Broker intercambiable: RabbitMQ o Kafka
+
+Las notificaciones salientes pasan por un **puerto** del módulo `notifications` (`NotificationSender`) con **un adaptador por broker**. El dominio no sabe qué broker hay detrás.
+
+| | RabbitMQ (por defecto) | Kafka (perfil `kafka`) |
+|---|---|---|
+| Adaptador | `RabbitNotificationSender` | `KafkaNotificationSender` |
+| Destino | exchange `notifications.exchange`, routing key `notification.email` | topic `notifications.email` (3 particiones), key = `customerId` |
+| Confirmación | sin publisher confirms | espera el ack (`acks=all`, productor idempotente) |
+
+* **Mismo contrato:** ambos envían el mismo JSON (`NotificationMessage`), con fechas ISO-8601 y sin headers de tipo Java. `RabbitNotificationSenderTest` y `KafkaNotificationSenderTest` validan ese contrato contra brokers reales (Testcontainers).
+* **Sin notificaciones perdidas por broker caído:** si el envío falla, la excepción se propaga, la publicación queda incompleta en el Event Publication Registry y se reintenta al reiniciar (`republish-outstanding-events-on-restart`).
+* **Solo se conecta el broker elegido:** cada perfil excluye la auto-configuración del otro.
+
+```bash
+docker compose --profile kafka up -d
+SPRING_PROFILES_ACTIVE=kafka ./mvnw spring-boot:run
+```
+
+---
+
+## 📜 6. API Documentation & Swagger UI
 
 La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger UI cuando la aplicación está en ejecución:
 
@@ -180,11 +201,13 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 * **Java 21** (con Virtual Threads habilitados).
 * **Spring Boot 3.4.1**.
 * **Spring Modulith 1.3.1** (Verificación arquitectónica y Event Publication Registry).
-* **RabbitMQ 3.x** (Mensajería externa y Dead Letter Queue).
+* **RabbitMQ 3.x** (broker por defecto para notificaciones salientes, con Dead Letter Queue).
+* **Apache Kafka 3.8** (broker alternativo, se activa con el perfil `kafka`).
 * **PostgreSQL 15** & **Flyway** (Gestión de migración de esquema).
 * **H2 Database** (Modo PostgreSQL para ejecución autónoma de tests en memoria).
 * **Micrometer & Zipkin** (Trazabilidad distribuida).
 * **JUnit 5, AssertJ, Awaitility, Mockito, JaCoCo** (Suite completa de pruebas).
+* **Testcontainers** (RabbitMQ y Kafka reales para los tests de contrato de los adaptadores).
 
 ---
 
@@ -192,7 +215,8 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 
 ### 1. Levantar Infraestructura con Docker:
 ```bash
-docker-compose up -d
+docker compose up -d                    # PostgreSQL, RabbitMQ, Zipkin
+docker compose --profile kafka up -d    # + Kafka
 ```
 
 ### 2. Compilar y Ejecutar la Aplicación:
@@ -204,6 +228,7 @@ docker-compose up -d
 ```bash
 ./mvnw test
 ```
+Los tests de contrato de RabbitMQ y Kafka usan Testcontainers y necesitan Docker.
 
 ### 4. Dashboards y Monitoreo:
 * **Swagger UI:** [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)
