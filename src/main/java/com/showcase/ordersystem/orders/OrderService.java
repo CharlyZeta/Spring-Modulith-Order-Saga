@@ -11,14 +11,16 @@ import com.showcase.ordersystem.shared.OrderCompletedEvent;
 import com.showcase.ordersystem.shared.OrderCreatedEvent;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.persistence.EntityNotFoundException;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -31,21 +33,47 @@ import java.util.stream.Collectors;
  * Manages order lifecycle and publishes domain events.
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class OrderService {
 
     private final OrderRepository orderRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final MeterRegistry meterRegistry;
+    private final TransactionTemplate tx;
 
-    @Transactional
+    public OrderService(OrderRepository orderRepository,
+                        ApplicationEventPublisher eventPublisher,
+                        MeterRegistry meterRegistry,
+                        PlatformTransactionManager transactionManager) {
+        this.orderRepository = orderRepository;
+        this.eventPublisher = eventPublisher;
+        this.meterRegistry = meterRegistry;
+        this.tx = new TransactionTemplate(transactionManager);
+    }
+
     public String createOrder(CreateOrderRequest request) {
         return createOrder(request, null);
     }
 
-    @Transactional
+    /**
+     * Not @Transactional on purpose: a duplicate idempotency key from a concurrent request
+     * breaks the Hibernate session, so the recovery lookup must run in a fresh transaction.
+     */
     public String createOrder(CreateOrderRequest request, String idempotencyKey) {
+        try {
+            return tx.execute(status -> doCreateOrder(request, idempotencyKey));
+        } catch (DataIntegrityViolationException e) {
+            if (idempotencyKey == null) {
+                throw e;
+            }
+            log.warn("Concurrent duplicate order for idempotency key: {}", idempotencyKey);
+            return orderRepository.findByIdempotencyKey(idempotencyKey)
+                    .map(Order::getId)
+                    .orElseThrow(() -> e);
+        }
+    }
+
+    private String doCreateOrder(CreateOrderRequest request, String idempotencyKey) {
         if (idempotencyKey != null) {
             log.info("Checking idempotency key: {}", idempotencyKey);
             var existingOrder = orderRepository.findByIdempotencyKey(idempotencyKey);
@@ -56,9 +84,6 @@ public class OrderService {
         }
 
         log.info("Creating order for customer: {}", request.customerId());
-
-        // Increment order creation counter
-        meterRegistry.counter("orders.created.total").increment();
 
         // Build order entity
         Order order = Order.builder()
@@ -79,8 +104,8 @@ public class OrderService {
             order.addItem(item);
         });
 
-        // Save order
-        Order savedOrder = orderRepository.save(order);
+        // Flush now so a duplicate idempotency key fails here, not at commit time
+        Order savedOrder = orderRepository.saveAndFlush(order);
 
         // Publish domain event (Spring Modulith will handle async processing)
         OrderCreatedEvent event = new OrderCreatedEvent(
@@ -92,6 +117,7 @@ public class OrderService {
         );
         eventPublisher.publishEvent(event);
 
+        meterRegistry.counter("orders.created.total").increment();
         log.info("Order created with ID: {}", savedOrder.getId());
         return savedOrder.getId();
     }

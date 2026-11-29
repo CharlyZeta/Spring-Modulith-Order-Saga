@@ -15,6 +15,8 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -40,6 +42,9 @@ class OrderServiceTest {
     
     @Mock
     private Counter counter;
+
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     @InjectMocks
     private OrderService orderService;
@@ -83,14 +88,14 @@ class OrderServiceTest {
             log.error("Failed to set ID via reflection", e);
         }
 
-        when(orderRepository.save(any(Order.class))).thenReturn(savedOrder);
+        when(orderRepository.saveAndFlush(any(Order.class))).thenReturn(savedOrder);
 
         // Act
         String orderId = orderService.createOrder(request);
 
         // Assert
         assertThat(orderId).isEqualTo("order-123");
-        verify(orderRepository).save(any(Order.class));
+        verify(orderRepository).saveAndFlush(any(Order.class));
         verify(eventPublisher).publishEvent(any(OrderCreatedEvent.class));
         verify(counter).increment();
     }
@@ -141,5 +146,30 @@ class OrderServiceTest {
         assertThatThrownBy(() -> orderService.cancelOrder("missing"))
                 .isInstanceOf(EntityNotFoundException.class);
         verifyNoInteractions(eventPublisher);
+    }
+
+    private static final OrderService.CreateOrderRequest REQUEST = new OrderService.CreateOrderRequest(
+            "CUST-1", "test@test.com",
+            List.of(new OrderService.CreateOrderRequest.OrderItemRequest("P1", "Prod 1", 1, new BigDecimal("10.00"))));
+
+    @Test
+    void concurrentDuplicateKeyReturnsTheWinningOrder() {
+        Order winner = Order.builder().id("winner").build();
+        // empty on the pre-check (the other request has not committed yet), present on recovery
+        when(orderRepository.findByIdempotencyKey("key-1")).thenReturn(Optional.empty(), Optional.of(winner));
+        when(orderRepository.saveAndFlush(any(Order.class)))
+                .thenThrow(new DataIntegrityViolationException("uk_orders_idempotency_key"));
+
+        assertThat(orderService.createOrder(REQUEST, "key-1")).isEqualTo("winner");
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void integrityViolationWithoutKeyIsRethrown() {
+        when(orderRepository.saveAndFlush(any(Order.class)))
+                .thenThrow(new DataIntegrityViolationException("boom"));
+
+        assertThatThrownBy(() -> orderService.createOrder(REQUEST, null))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 }
