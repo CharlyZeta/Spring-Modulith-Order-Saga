@@ -2,6 +2,9 @@ app:
   messaging:
     # rabbitmq (default) | kafka -- the "kafka" profile switches it
     broker: rabbitmq
+  read-model:
+    # CQRS read side (MongoDB projection + /api/order-views)
+    enabled: true
 
 spring:
   application:
@@ -32,6 +35,10 @@ spring:
     enabled: true
     baseline-on-migrate: true
     locations: classpath:db/migration
+
+  data:
+    mongodb:
+      uri: ${MONGODB_URI:mongodb://localhost:27017/orderviews}
 
   rabbitmq:
     host: localhost

@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-40%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-46%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 
@@ -29,7 +29,14 @@ graph TD
     end
 
     subgraph NotificationsModule ["Notifications Module"]
-        NS["NotificationService"]
+        NS["NotificationService"] --> PORT["NotificationSender (port)"]
+        PORT --> RA["Rabbit adapter"]
+        PORT --> KA["Kafka adapter"]
+    end
+
+    subgraph OrderViewModule ["Order View Module (CQRS read side)"]
+        PROJ["OrderViewProjection"] --> MONGO[("MongoDB order_views")]
+        OVC["OrderViewController"] --> MONGO
     end
 
     subgraph SharedEvents ["Shared Domain Events"]
@@ -41,6 +48,7 @@ graph TD
 
     subgraph InfrastructureLayer ["Infrastructure Layer"]
         RMQ["RabbitMQ Broker"]
+        KAFKA["Kafka Broker"]
         OUTBOX[("Event Publication Registry")]
     end
 
@@ -53,7 +61,9 @@ graph TD
     E3 -->|Consumed by| NS
     E3 -->|Consumed by| IS
     E4 -->|Consumed by| IS
-    NS -->|Emits AMQP| RMQ
+    RA -->|AMQP| RMQ
+    KA -->|Kafka| KAFKA
+    E1 & E2 & E3 & E4 -->|Projected by| PROJ
     OS -->|Transact via| OUTBOX
     IS -->|Transact via| OUTBOX
     NS -->|Transact via| OUTBOX
@@ -178,7 +188,31 @@ SPRING_PROFILES_ACTIVE=kafka ./mvnw spring-boot:run
 
 ---
 
-## 📜 6. API Documentation & Swagger UI
+## 🔎 6. CQRS: read model en MongoDB
+
+El lado de escritura (`orders` + `inventory`, PostgreSQL) y el de lectura están separados. El módulo `orderview` arma una **proyección desnormalizada por pedido** en MongoDB a partir de los cuatro eventos de dominio y la sirve desde su propio endpoint. Las lecturas no tocan PostgreSQL.
+
+```json
+GET /api/order-views/{orderId}
+{
+  "orderId": "04c9...", "customerId": "CUST-E2E", "status": "COMPLETED",
+  "totalAmount": 1999.99, "items": [{ "productId": "PROD-001", "quantity": 1, "unitPrice": 1999.99 }],
+  "timeline": [
+    { "status": "PENDING",            "at": "2026-11-29T00:49:05.831Z" },
+    { "status": "INVENTORY_RESERVED", "at": "2026-11-29T00:49:05.905Z" },
+    { "status": "COMPLETED",          "at": "2026-11-29T00:49:07.995Z" }
+  ]
+}
+```
+
+* **Tolera duplicados y desorden:** los listeners son async y la entrega es at-least-once, así que cada evento es un upsert idempotente (`$set` + `$addToSet` sobre el timeline) y el estado actual se **deriva** del timeline (los estados terminales ganan), no del último evento que llegó. `OrderViewProjectionTest` lo prueba contra un MongoDB real: reserva proyectada antes que la creación y creación entregada dos veces.
+* **Consistencia eventual:** la vista puede ir unos milisegundos detrás del modelo de escritura, y un pedido puede aparecer sin `customerId` hasta que se proyecte su `OrderCreatedEvent`.
+* **La lectura caída no frena la escritura:** si MongoDB no está disponible, la app arranca igual y sigue aceptando pedidos (el índice `customerId + createdAt` se crea al iniciar y solo avisa si falla). Las proyecciones fallidas quedan como publicaciones incompletas y se reintentan al reiniciar. Limitación actual: `/actuator/health` reporta `DOWN` mientras MongoDB no responda.
+* Se puede apagar con `app.read-model.enabled=false`.
+
+---
+
+## 📜 7. API Documentation & Swagger UI
 
 La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger UI cuando la aplicación está en ejecución:
 
@@ -193,6 +227,8 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 | `POST` | `/api/orders/{orderId}/confirm` | Confirmar un pedido reservado (`INVENTORY_RESERVED` → `COMPLETED`) y consumir su stock. `204` si se confirmó o ya estaba confirmado, `404` si no existe, `409` si no tiene reserva activa (`PENDING`/`CANCELLED`) o hubo una modificación concurrente | - |
 | `POST` | `/api/orders/{orderId}/cancel` | Cancelar un pedido reservado y liberar su stock. `204` si se canceló o ya estaba cancelado (idempotente), `404` si no existe, `409` si la reserva sigue en curso (`PENDING`), ya fue confirmado (`COMPLETED`) o hubo una modificación concurrente | - |
 | `GET` | `/api/orders/customer/{customerId}` | Listar pedidos por cliente | - |
+| `GET` | `/api/order-views/{orderId}` | Vista CQRS del pedido (MongoDB) con estado y timeline. `404` si todavía no se proyectó | - |
+| `GET` | `/api/order-views?customerId=...` | Vistas de un cliente, paginadas, más recientes primero | - |
 
 ---
 
@@ -203,11 +239,12 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 * **Spring Modulith 1.3.1** (Verificación arquitectónica y Event Publication Registry).
 * **RabbitMQ 3.x** (broker por defecto para notificaciones salientes, con Dead Letter Queue).
 * **Apache Kafka 3.8** (broker alternativo, se activa con el perfil `kafka`).
-* **PostgreSQL 15** & **Flyway** (Gestión de migración de esquema).
+* **PostgreSQL 15** & **Flyway** (modelo de escritura y migraciones de esquema).
+* **MongoDB 7** (read model CQRS: `order_views`).
 * **H2 Database** (Modo PostgreSQL para ejecución autónoma de tests en memoria).
 * **Micrometer & Zipkin** (Trazabilidad distribuida).
 * **JUnit 5, AssertJ, Awaitility, Mockito, JaCoCo** (Suite completa de pruebas).
-* **Testcontainers** (RabbitMQ y Kafka reales para los tests de contrato de los adaptadores).
+* **Testcontainers** (RabbitMQ, Kafka y MongoDB reales para los tests de los adaptadores y del read model).
 
 ---
 
@@ -215,7 +252,7 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 
 ### 1. Levantar Infraestructura con Docker:
 ```bash
-docker compose up -d                    # PostgreSQL, RabbitMQ, Zipkin
+docker compose up -d                    # PostgreSQL, RabbitMQ, MongoDB, Zipkin
 docker compose --profile kafka up -d    # + Kafka
 ```
 
@@ -228,7 +265,7 @@ docker compose --profile kafka up -d    # + Kafka
 ```bash
 ./mvnw test
 ```
-Los tests de contrato de RabbitMQ y Kafka usan Testcontainers y necesitan Docker.
+Los tests de RabbitMQ, Kafka y MongoDB usan Testcontainers y necesitan Docker.
 
 ### 4. Dashboards y Monitoreo:
 * **Swagger UI:** [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)

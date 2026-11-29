@@ -37,6 +37,21 @@ services:
     networks:
       - order-network
 
+  mongodb:
+    image: mongo:7.0
+    container_name: orderdb-mongo
+    ports:
+      - "27017:27017"  # CQRS read model (order_views)
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - order-network
+
   # Only with: docker compose --profile kafka up -d  (and run the app with the "kafka" Spring profile)
   kafka:
     image: apache/kafka:3.8.0
@@ -58,6 +73,7 @@ services:
 volumes:
   postgres_data:
   rabbitmq_data:
+  mongo_data:
 
 networks:
   order-network:
