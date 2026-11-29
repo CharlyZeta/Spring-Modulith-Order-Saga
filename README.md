@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-24%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-26%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 

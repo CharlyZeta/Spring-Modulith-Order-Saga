@@ -48,13 +48,12 @@ public class InventoryItem {
         this.lastUpdated = Instant.now();
     }
 
-    public void releaseReservation(int quantity) {
-        this.reservedQuantity -= quantity;
-        this.availableQuantity += quantity;
-        this.lastUpdated = Instant.now();
-    }
-
     public void release(int quantity) {
+        if (quantity > reservedQuantity) {
+            // Releasing more than reserved would create phantom stock; fail the whole compensation instead
+            throw new IllegalStateException(String.format(
+                "Cannot release %d units of product %s: only %d reserved", quantity, productId, reservedQuantity));
+        }
         this.reservedQuantity -= quantity;
         this.availableQuantity += quantity;
         this.lastUpdated = Instant.now();
