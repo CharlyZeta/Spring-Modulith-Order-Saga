@@ -13,6 +13,9 @@ spring:
       connect-timeout: 300ms
   cloud:
     gateway:
+      httpclient:
+        connect-timeout: 1000          # ms
+        response-timeout: ${gateway.response-timeout:3s}   # per attempt
       default-filters:
         # Token bucket in Redis: 'replenish-rate' req/s sustained, bursts up to 'burst-capacity'. Over it: 429.
         - name: RequestRateLimiter
@@ -25,3 +28,43 @@ spring:
           uri: ${ORDER_SERVICE_URL:http://localhost:8080}
           predicates:
             - Path=/api/orders/**,/api/inventory/**,/api/order-views/**
+          filters:
+            # Outer: one breaker call per client request; 502/503/504 or timeouts count as failures,
+            # and when open (or failing) the client gets a 503 problem+json with Retry-After.
+            # Application 500s are passed through untouched: they are bugs, not unavailability.
+            - name: CircuitBreaker
+              args:
+                name: orderService
+                fallbackUri: forward:/fallback/order-service
+                statusCodes: 502,503,504
+            # Inner: only idempotent GETs are retried; a retried POST could create a second order
+            - name: Retry
+              args:
+                retries: 2
+                methods: GET
+                statuses: BAD_GATEWAY,SERVICE_UNAVAILABLE,GATEWAY_TIMEOUT
+                # Default is the whole 5xx series, which would also retry application 500s
+                series:
+                exceptions: java.io.IOException,java.util.concurrent.TimeoutException
+                backoff:
+                  firstBackoff: 50ms
+                  maxBackoff: 500ms
+                  factor: 2
+                  basedOnPreviousValue: false
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      orderService:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s     # matches Retry-After in the fallback
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+  timelimiter:
+    instances:
+      orderService:
+        # Upper bound for the whole request including retries (3 attempts x response-timeout + backoff)
+        timeout-duration: 10s

@@ -2,6 +2,8 @@ package com.showcase.ordersystem.notifications.internal;
 
 import com.showcase.ordersystem.infrastructure.KafkaConfig;
 import com.showcase.ordersystem.notifications.NotificationMessage;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.github.resilience4j.retry.annotation.Retry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -21,6 +23,8 @@ class KafkaNotificationSender implements NotificationSender {
     private final KafkaTemplate<String, NotificationMessage> kafkaTemplate;
 
     @Override
+    @Retry(name = "broker")
+    @CircuitBreaker(name = "broker")
     public void send(NotificationMessage message) {
         try {
             // Keyed by customer so one customer's notifications keep their order within a partition.

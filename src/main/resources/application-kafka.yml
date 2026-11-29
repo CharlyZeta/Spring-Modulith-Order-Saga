@@ -3,6 +3,13 @@ app:
   messaging:
     broker: kafka
 
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,db   # no rabbit contributor here; Kafka has no health indicator
+
 spring:
   autoconfigure:
     exclude: org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration

@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-56%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-66%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 
@@ -178,7 +178,7 @@ Las notificaciones salientes pasan por un **puerto** del módulo `notifications`
 | Confirmación | sin publisher confirms | espera el ack (`acks=all`, productor idempotente) |
 
 * **Mismo contrato:** ambos envían el mismo JSON (`NotificationMessage`), con fechas ISO-8601 y sin headers de tipo Java. `RabbitNotificationSenderTest` y `KafkaNotificationSenderTest` validan ese contrato contra brokers reales (Testcontainers).
-* **Sin notificaciones perdidas por broker caído:** si el envío falla, la excepción se propaga, la publicación queda incompleta en el Event Publication Registry y se reintenta al reiniciar (`republish-outstanding-events-on-restart`).
+* **Sin notificaciones perdidas por broker caído:** si el envío falla (después de los reintentos de Resilience4j, ver la sección 8, Resiliencia), la excepción se propaga, la publicación queda incompleta en el Event Publication Registry y se reprocesa periódicamente, sin reiniciar la app.
 * **Solo se conecta el broker elegido:** cada perfil excluye la auto-configuración del otro.
 
 ```bash
@@ -207,7 +207,7 @@ GET /api/order-views/{orderId}
 
 * **Tolera duplicados y desorden:** los listeners son async y la entrega es at-least-once, así que cada evento es un upsert idempotente (`$set` + `$addToSet` sobre el timeline) y el estado actual se **deriva** del timeline (los estados terminales ganan), no del último evento que llegó. `OrderViewProjectionTest` lo prueba contra un MongoDB real: reserva proyectada antes que la creación y creación entregada dos veces.
 * **Consistencia eventual:** la vista puede ir unos milisegundos detrás del modelo de escritura, y un pedido puede aparecer sin `customerId` hasta que se proyecte su `OrderCreatedEvent`.
-* **La lectura caída no frena la escritura:** si MongoDB no está disponible, la app arranca igual y sigue aceptando pedidos (el índice `customerId + createdAt` se crea al iniciar y solo avisa si falla). Las proyecciones fallidas quedan como publicaciones incompletas y se reintentan al reiniciar. Limitación actual: `/actuator/health` reporta `DOWN` mientras MongoDB no responda.
+* **La lectura caída no frena la escritura:** si MongoDB no está disponible, la app arranca igual y sigue aceptando pedidos (el índice `customerId + createdAt` se crea al iniciar y solo avisa si falla). Las proyecciones fallidas quedan como publicaciones incompletas y se reprocesan periódicamente. `/actuator/health` reporta `DOWN` mientras MongoDB no responda, pero el probe de **readiness** (`/actuator/health/readiness`) solo mira PostgreSQL y el broker, así que la instancia no sale del balanceador.
 * Se puede apagar con `app.read-model.enabled=false`.
 
 ---
@@ -231,7 +231,24 @@ Tests (`gateway/src/test`, Redis con Testcontainers y un backend stub): ruteo y 
 
 ---
 
-## 📜 8. API Documentation & Swagger UI
+## 🛡️ 8. Resiliencia (Resilience4j)
+
+Entre módulos no hay llamadas síncronas (todo va por eventos), así que la resiliencia está donde hay red de por medio:
+
+| Dónde | Qué | Comportamiento |
+|---|---|---|
+| Gateway → servicio de pedidos | CircuitBreaker + TimeLimiter (Resilience4j) | `502/503/504`, timeouts o circuito abierto → `503` problem+json con `Retry-After: 10`. Con el circuito abierto responde sin llamar al servicio (en la prueba manual: de unos 170 ms a menos de 15 ms). Los `500` de la aplicación pasan tal cual: son bugs, no indisponibilidad. |
+| Gateway → servicio de pedidos | Retry | Solo `GET` (reintentar un `POST` podría crear un pedido duplicado), en `502/503/504`, `IOException` o timeout, 2 reintentos con backoff exponencial. |
+| Gateway → servicio de pedidos | Timeouts | Conexión 1 s, respuesta 3 s por intento, tope total de 10 s por request. |
+| Servicio → broker (RabbitMQ/Kafka) | Retry + CircuitBreaker (`broker`) | 3 intentos con backoff (200 ms, 400 ms). Si el broker sigue caído, el circuito se abre y falla rápido en vez de bloquear los listeners. |
+| Listeners fallidos | `IncompletePublicationResubmitter` | Cada 60 s reprocesa las publicaciones incompletas con más de 2 min (notificaciones, proyecciones), así la app se recupera sin reiniciar cuando vuelve el broker o MongoDB. |
+| Health | Grupos `liveness` / `readiness` | Readiness = PostgreSQL + broker. MongoDB queda afuera: si se cae el read model, la instancia sigue recibiendo escrituras. |
+
+Tests: `GatewayResilienceTest` (retry de `GET`, `POST` sin retry, `500` sin tocar, timeout → fallback, circuito abierto sin llamar al servicio), `BrokerResilienceTest` (retry, abandono a los 3 intentos, apertura del circuito), `IncompletePublicationResubmitterTest` (una notificación fallida se entrega al reprocesar) y `HealthGroupsTest`.
+
+---
+
+## 📜 9. API Documentation & Swagger UI
 
 La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger UI cuando la aplicación está en ejecución:
 
@@ -259,6 +276,7 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 * **RabbitMQ 3.x** (broker por defecto para notificaciones salientes, con Dead Letter Queue).
 * **Apache Kafka 3.8** (broker alternativo, se activa con el perfil `kafka`).
 * **Spring Cloud Gateway 2024.0.1** + **Redis 7** (entrada única, rate limiting, correlation id).
+* **Resilience4j 2.2** (circuit breaker, retry y time limiter en el gateway y en los envíos al broker).
 * **PostgreSQL 15** & **Flyway** (modelo de escritura y migraciones de esquema).
 * **MongoDB 7** (read model CQRS: `order_views`).
 * **H2 Database** (Modo PostgreSQL para ejecución autónoma de tests en memoria).

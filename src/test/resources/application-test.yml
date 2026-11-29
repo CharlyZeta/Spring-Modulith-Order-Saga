@@ -1,4 +1,7 @@
 app:
+  events:
+    resubmit:
+      enabled: false
   read-model:
     # Off for the core suite (no Docker needed); OrderViewProjectionTest turns it on with a MongoDB container
     enabled: false

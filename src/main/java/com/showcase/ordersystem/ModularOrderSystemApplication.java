@@ -4,6 +4,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.modulith.Modulith;
 import org.springframework.scheduling.annotation.EnableAsync;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * Modular Order System - Spring Modulith Showcase
@@ -15,6 +16,7 @@ import org.springframework.scheduling.annotation.EnableAsync;
  * - Clean architecture boundaries
  */
 @EnableAsync
+@EnableScheduling
 @Modulith
 @SpringBootApplication
 public class ModularOrderSystemApplication {

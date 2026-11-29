@@ -5,6 +5,12 @@ app:
   read-model:
     # CQRS read side (MongoDB projection + /api/order-views)
     enabled: true
+  events:
+    resubmit:
+      # Failed listeners are retried periodically, no restart needed (IncompletePublicationResubmitter)
+      enabled: true
+      interval-ms: 60000
+      older-than: 2m
 
 spring:
   application:
@@ -57,8 +63,8 @@ spring:
     events:
       jpa:
         enabled: true
-      # Listeners that failed (e.g. broker down) are retried on the next start
-      republish-outstanding-events-on-restart: true
+      # Off: IncompletePublicationResubmitter covers restarts too, and both would double-submit
+      republish-outstanding-events-on-restart: false
 
 server:
   port: 8080
@@ -77,6 +83,13 @@ management:
   endpoint:
     health:
       show-details: always
+      probes:
+        enabled: true
+      group:
+        # Readiness = can it take writes: database + broker. MongoDB (read side) is left out on purpose,
+        # so a read-model outage does not pull the instance out of the load balancer.
+        readiness:
+          include: readinessState,db,rabbit
     prometheus:
       enabled: true
   health:
@@ -86,6 +99,27 @@ management:
     metrics:
       export:
         enabled: true
+
+resilience4j:
+  retry:
+    instances:
+      broker:
+        max-attempts: 3
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        # Retrying a call the open breaker rejected is pointless
+        ignore-exceptions: io.github.resilience4j.circuitbreaker.CallNotPermittedException
+  circuitbreaker:
+    instances:
+      broker:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
 
 springdoc:
   api-docs:
