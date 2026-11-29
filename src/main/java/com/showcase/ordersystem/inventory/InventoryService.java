@@ -6,13 +6,14 @@ import com.showcase.ordersystem.shared.InventoryReservedEvent;
 import com.showcase.ordersystem.shared.OrderCancelledEvent;
 import com.showcase.ordersystem.shared.OrderCreatedEvent;
 import jakarta.persistence.EntityNotFoundException;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -22,13 +23,22 @@ import java.util.UUID;
  * Listens to OrderCreatedEvent and manages inventory reservations.
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class InventoryService {
 
     private final InventoryRepository inventoryRepository;
     private final ApplicationEventPublisher eventPublisher;
-    private final org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+    // Own template: mutating the shared TransactionTemplate bean would leak REQUIRES_NEW to every other user
+    private final TransactionTemplate reservationTx;
+
+    public InventoryService(InventoryRepository inventoryRepository,
+                            ApplicationEventPublisher eventPublisher,
+                            PlatformTransactionManager transactionManager) {
+        this.inventoryRepository = inventoryRepository;
+        this.eventPublisher = eventPublisher;
+        this.reservationTx = new TransactionTemplate(transactionManager);
+        this.reservationTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
 
     /**
      * Listens to OrderCreatedEvent from the Orders module.
@@ -43,9 +53,8 @@ public class InventoryService {
         String reservationId = UUID.randomUUID().toString();
         
         try {
-            // Attempt to reserve inventory in its own transaction
-            transactionTemplate.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-            transactionTemplate.executeWithoutResult(status -> {
+            // Reserve in its own transaction so a rollback does not discard the failure event below
+            reservationTx.executeWithoutResult(status -> {
                 for (OrderCreatedEvent.OrderItem item : event.items()) {
                     InventoryItem inventoryItem = inventoryRepository
                             .findByProductId(item.productId())
