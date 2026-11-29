@@ -52,6 +52,19 @@ services:
     networks:
       - order-network
 
+  redis:
+    image: redis:7-alpine
+    container_name: orderdb-redis
+    ports:
+      - "6379:6379"    # API gateway rate limiter
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - order-network
+
   # Only with: docker compose --profile kafka up -d  (and run the app with the "kafka" Spring profile)
   kafka:
     image: apache/kafka:3.8.0

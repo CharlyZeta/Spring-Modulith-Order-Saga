@@ -26,3 +26,6 @@ jobs:
 
     - name: Build and Test with Maven
       run: ./mvnw test --batch-mode
+
+    - name: Build and Test API Gateway
+      run: ./mvnw -f gateway/pom.xml test --batch-mode

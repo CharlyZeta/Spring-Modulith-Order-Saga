@@ -1,0 +1,27 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # The limiter fails open when Redis is down; short timeouts keep that from adding 60s (Lettuce default) per request
+      timeout: 300ms
+      connect-timeout: 300ms
+  cloud:
+    gateway:
+      default-filters:
+        # Token bucket in Redis: 'replenish-rate' req/s sustained, bursts up to 'burst-capacity'. Over it: 429.
+        - name: RequestRateLimiter
+          args:
+            redis-rate-limiter.replenishRate: ${gateway.rate-limit.replenish-rate:10}
+            redis-rate-limiter.burstCapacity: ${gateway.rate-limit.burst-capacity:20}
+            key-resolver: "#{@clientIpKeyResolver}"
+      routes:
+        - id: order-service
+          uri: ${ORDER_SERVICE_URL:http://localhost:8080}
+          predicates:
+            - Path=/api/orders/**,/api/inventory/**,/api/order-views/**

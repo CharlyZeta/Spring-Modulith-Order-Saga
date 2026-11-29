@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-46%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-56%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 
@@ -212,7 +212,26 @@ GET /api/order-views/{orderId}
 
 ---
 
-## 📜 7. API Documentation & Swagger UI
+## 🚪 7. API Gateway (Spring Cloud Gateway)
+
+App separada en [`gateway/`](gateway) (Spring Cloud Gateway 2024.0.1, el release train para Spring Boot 3.4.x), puerto **8081**, delante del servicio de pedidos (8080). Es reactiva (WebFlux), por eso no vive dentro del servicio, que es servlet.
+
+* **Routing:** `/api/orders/**`, `/api/inventory/**` y `/api/order-views/**` → servicio de pedidos (`ORDER_SERVICE_URL`). Todo lo demás (por ejemplo `/actuator/**`) da `404` desde afuera.
+* **Rate limiting:** `RequestRateLimiter` con Redis (token bucket por IP de cliente, 10 req/s sostenidas y ráfagas de 20). Excedido → `429` con headers `X-RateLimit-*`. Si Redis se cae, el gateway **deja pasar** el tráfico (fail-open) y, con timeouts de 300 ms, sin demorar cada request los 60 s por defecto de Lettuce.
+* **Correlation id:** el gateway reutiliza el `X-Correlation-Id` entrante si es válido (`[A-Za-z0-9-]{1,64}`, para evitar log injection) o genera uno; lo reenvía al servicio y lo devuelve en la respuesta, también en los `429`. El servicio lo pone en el MDC, así que cada línea de log del request lo incluye junto al `traceId`.
+
+```bash
+curl -i -X POST localhost:8081/api/orders -H 'X-Correlation-Id: demo-001' -H 'Content-Type: application/json' -d '{...}'
+# HTTP/1.1 200 OK
+# X-Correlation-Id: demo-001
+# X-RateLimit-Remaining: 19
+```
+
+Tests (`gateway/src/test`, Redis con Testcontainers y un backend stub): ruteo y paths, `404` fuera de las rutas, generación, reuso y saneamiento del correlation id (un único header aunque el servicio también lo devuelva), `429` al superar el límite, y fail-open rápido apagando Redis a mitad del test.
+
+---
+
+## 📜 8. API Documentation & Swagger UI
 
 La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger UI cuando la aplicación está en ejecución:
 
@@ -239,6 +258,7 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 * **Spring Modulith 1.3.1** (Verificación arquitectónica y Event Publication Registry).
 * **RabbitMQ 3.x** (broker por defecto para notificaciones salientes, con Dead Letter Queue).
 * **Apache Kafka 3.8** (broker alternativo, se activa con el perfil `kafka`).
+* **Spring Cloud Gateway 2024.0.1** + **Redis 7** (entrada única, rate limiting, correlation id).
 * **PostgreSQL 15** & **Flyway** (modelo de escritura y migraciones de esquema).
 * **MongoDB 7** (read model CQRS: `order_views`).
 * **H2 Database** (Modo PostgreSQL para ejecución autónoma de tests en memoria).
@@ -252,20 +272,22 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 
 ### 1. Levantar Infraestructura con Docker:
 ```bash
-docker compose up -d                    # PostgreSQL, RabbitMQ, MongoDB, Zipkin
+docker compose up -d                    # PostgreSQL, RabbitMQ, MongoDB, Redis, Zipkin
 docker compose --profile kafka up -d    # + Kafka
 ```
 
 ### 2. Compilar y Ejecutar la Aplicación:
 ```bash
-./mvnw spring-boot:run
+./mvnw spring-boot:run                          # servicio de pedidos en :8080
+./mvnw -f gateway/pom.xml spring-boot:run       # API Gateway en :8081 (entrada pública)
 ```
 
 ### 3. Ejecutar la Suite Completa de Tests:
 ```bash
 ./mvnw test
+./mvnw -f gateway/pom.xml test
 ```
-Los tests de RabbitMQ, Kafka y MongoDB usan Testcontainers y necesitan Docker.
+Los tests de RabbitMQ, Kafka, MongoDB y Redis usan Testcontainers y necesitan Docker.
 
 ### 4. Dashboards y Monitoreo:
 * **Swagger UI:** [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)
