@@ -40,6 +40,8 @@ spring:
     events:
       jpa:
         enabled: true
+      # The H2 db is shared across test classes: republishing would replay one test's failed events into another
+      republish-outstanding-events-on-restart: false
 
 logging:
   level:
