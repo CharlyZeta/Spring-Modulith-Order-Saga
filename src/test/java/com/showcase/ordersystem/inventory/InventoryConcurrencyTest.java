@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -58,10 +59,13 @@ class InventoryConcurrencyTest {
         // Solo uno debería tener éxito ya que el total es 10.
         // Incluso si hubiera suficiente stock (ej. 20), el bloqueo optimista fallaría si ambos leen la misma versión.
         
+        // onOrderCreated is @Async (ApplicationModuleListener): call the target so both threads really
+        // reserve concurrently and have finished when the latch opens
+        InventoryService direct = AopTestUtils.getUltimateTargetObject(inventoryService);
         for (int i = 0; i < threadCount; i++) {
             executor.execute(() -> {
                 try {
-                    inventoryService.onOrderCreated(event);
+                    direct.onOrderCreated(event);
                     successCount.incrementAndGet();
                 } catch (ObjectOptimisticLockingFailureException e) {
                     failureCount.incrementAndGet();
@@ -79,9 +83,9 @@ class InventoryConcurrencyTest {
         // Verificamos que al menos uno falló por concurrencia o que el stock final es consistente
         InventoryService.InventoryStatus status = inventoryService.getInventoryStatus("PROD-CONC");
         
-        // El stock no puede ser negativo y las reservas deben ser consistentes
-        assertThat(status.availableQuantity()).isGreaterThanOrEqualTo(4);
-        assertThat(status.reservedQuantity()).isLessThanOrEqualTo(10);
+        // Exactly one reservation of 6 wins (optimistic lock or insufficient stock stops the other)
+        assertThat(status.availableQuantity()).isEqualTo(4);
+        assertThat(status.reservedQuantity()).isEqualTo(6);
         
         System.out.println("Success: " + successCount.get() + ", Failures: " + failureCount.get());
     }
