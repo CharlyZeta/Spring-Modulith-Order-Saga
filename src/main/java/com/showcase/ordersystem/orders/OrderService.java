@@ -133,20 +133,10 @@ public class OrderService {
 
         orderRepository.findById(event.orderId()).ifPresent(order -> {
             if (event.success()) {
+                // Rest here until the client confirms (POST /confirm) or cancels
                 order.setStatus(OrderStatus.INVENTORY_RESERVED);
-                order.complete();
                 orderRepository.save(order);
-
-                // Publish completion event for notifications/shipping
-                OrderCompletedEvent completedEvent = new OrderCompletedEvent(
-                        order.getId(),
-                        order.getCustomerId(),
-                        order.getCustomerEmail(),
-                        Instant.now()
-                );
-                eventPublisher.publishEvent(completedEvent);
-                
-                log.info("Order {} completed successfully", event.orderId());
+                log.info("Order {} has inventory reserved, awaiting confirmation", event.orderId());
             } else {
                 log.warn("Inventory reservation failed for order {}: {}", event.orderId(), event.failureReason());
                 order.cancel(event.failureReason());
@@ -182,6 +172,27 @@ public class OrderService {
         } else {
             log.info("Order {} already cancelled, nothing to do", orderId);
         }
+    }
+
+    @Transactional
+    public void confirmOrder(String orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new EntityNotFoundException("Order not found: " + orderId));
+        if (!order.confirm()) {
+            log.info("Order {} already confirmed, nothing to do", orderId);
+            return;
+        }
+        orderRepository.save(order);
+        eventPublisher.publishEvent(new OrderCompletedEvent(
+                order.getId(),
+                order.getCustomerId(),
+                order.getCustomerEmail(),
+                order.getItems().stream()
+                        .map(item -> new OrderCompletedEvent.OrderItem(item.getProductId(), item.getQuantity()))
+                        .toList(),
+                Instant.now()
+        ));
+        log.info("Order {} confirmed", orderId);
     }
 
     @Transactional(readOnly = true)

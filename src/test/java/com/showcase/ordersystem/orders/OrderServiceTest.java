@@ -4,6 +4,7 @@ import com.showcase.ordersystem.orders.internal.Order;
 import com.showcase.ordersystem.orders.internal.OrderRepository;
 import com.showcase.ordersystem.orders.internal.OrderStatus;
 import com.showcase.ordersystem.shared.OrderCancelledEvent;
+import com.showcase.ordersystem.shared.OrderCompletedEvent;
 import jakarta.persistence.EntityNotFoundException;
 import com.showcase.ordersystem.shared.OrderCreatedEvent;
 import io.micrometer.core.instrument.Counter;
@@ -108,8 +109,8 @@ class OrderServiceTest {
     }
 
     @Test
-    void cancelCompletedOrderReleasesInventory() {
-        Order order = orderInStatus(OrderStatus.COMPLETED);
+    void cancelReservedOrderReleasesInventory() {
+        Order order = orderInStatus(OrderStatus.INVENTORY_RESERVED);
 
         orderService.cancelOrder("order-1");
 
@@ -133,9 +134,51 @@ class OrderServiceTest {
         Order order = orderInStatus(OrderStatus.PENDING);
 
         assertThatThrownBy(() -> orderService.cancelOrder("order-1"))
-                .isInstanceOf(OrderNotCancellableException.class);
+                .isInstanceOf(OrderStateConflictException.class);
 
         assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void cancelConfirmedOrderIsRejected() {
+        orderInStatus(OrderStatus.COMPLETED);
+
+        assertThatThrownBy(() -> orderService.cancelOrder("order-1"))
+                .isInstanceOf(OrderStateConflictException.class);
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void confirmReservedOrderPublishesCompletedEventWithItems() {
+        Order order = orderInStatus(OrderStatus.INVENTORY_RESERVED);
+        order.addItem(com.showcase.ordersystem.orders.internal.OrderItem.builder()
+                .productId("P1").productName("Prod 1").quantity(2).unitPrice(BigDecimal.ONE).build());
+
+        orderService.confirmOrder("order-1");
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.COMPLETED);
+        org.mockito.ArgumentCaptor<OrderCompletedEvent> event = org.mockito.ArgumentCaptor.forClass(OrderCompletedEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().items()).containsExactly(new OrderCompletedEvent.OrderItem("P1", 2));
+    }
+
+    @Test
+    void confirmAlreadyConfirmedOrderIsNoOp() {
+        orderInStatus(OrderStatus.COMPLETED);
+
+        orderService.confirmOrder("order-1");
+
+        verify(orderRepository, never()).save(any());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void confirmCancelledOrderIsRejected() {
+        orderInStatus(OrderStatus.CANCELLED);
+
+        assertThatThrownBy(() -> orderService.confirmOrder("order-1"))
+                .isInstanceOf(OrderStateConflictException.class);
         verifyNoInteractions(eventPublisher);
     }
 

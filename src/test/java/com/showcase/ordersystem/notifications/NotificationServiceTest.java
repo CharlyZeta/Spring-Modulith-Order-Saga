@@ -28,7 +28,7 @@ class NotificationServiceTest {
     void shouldSendNotificationToRabbitMQ() {
         // Arrange
         OrderCompletedEvent event = new OrderCompletedEvent(
-                "order-1", "CUST-1", "customer@test.com", Instant.now()
+                "order-1", "CUST-1", "customer@test.com", java.util.List.of(), Instant.now()
         );
 
         // Act

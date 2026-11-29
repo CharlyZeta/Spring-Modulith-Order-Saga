@@ -43,6 +43,12 @@ public class OrderController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/{orderId}/confirm")
+    public ResponseEntity<Void> confirmOrder(@PathVariable String orderId) {
+        orderService.confirmOrder(orderId);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/customer/{customerId}")
     public ResponseEntity<Page<OrderService.OrderInfo>> getCustomerOrders(
             @PathVariable String customerId,

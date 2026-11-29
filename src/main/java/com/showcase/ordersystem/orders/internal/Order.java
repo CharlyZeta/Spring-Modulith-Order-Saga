@@ -1,6 +1,6 @@
 package com.showcase.ordersystem.orders.internal;
 
-import com.showcase.ordersystem.orders.OrderNotCancellableException;
+import com.showcase.ordersystem.orders.OrderStateConflictException;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -67,19 +67,37 @@ public class Order {
     }
 
     /**
-     * Manual cancellation requested by the client.
+     * Manual cancellation requested by the client. Only a reservation that has not been
+     * confirmed yet can be cancelled; confirmed stock is already consumed.
      *
      * @return true if reserved stock must be released (compensation), false if already cancelled
-     * @throws OrderNotCancellableException while the inventory reservation is still in progress
+     * @throws OrderStateConflictException while the reservation is in progress or after confirmation
      */
     public boolean requestCancellation() {
         return switch (status) {
             case CANCELLED -> false;
-            case COMPLETED, INVENTORY_RESERVED -> {
+            case INVENTORY_RESERVED -> {
                 this.status = OrderStatus.CANCELLED;
                 yield true;
             }
-            case PENDING -> throw new OrderNotCancellableException(id, status.name());
+            case PENDING, COMPLETED -> throw new OrderStateConflictException(id, status.name(), "cancelled");
+        };
+    }
+
+    /**
+     * Confirms a reserved order (e.g. after payment), consuming the reserved stock.
+     *
+     * @return true if the order was confirmed now, false if it was already confirmed
+     * @throws OrderStateConflictException if there is no active reservation to confirm
+     */
+    public boolean confirm() {
+        return switch (status) {
+            case COMPLETED -> false;
+            case INVENTORY_RESERVED -> {
+                complete();
+                yield true;
+            }
+            case PENDING, CANCELLED -> throw new OrderStateConflictException(id, status.name(), "confirmed");
         };
     }
 

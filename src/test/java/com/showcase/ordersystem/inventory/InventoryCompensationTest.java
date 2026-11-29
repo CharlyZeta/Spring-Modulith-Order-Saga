@@ -48,11 +48,14 @@ class InventoryCompensationTest {
             assertThat(status.reservedQuantity()).isEqualTo(initialReserved + 1);
         });
 
+        // The order module must see the reservation too, or cancel is rejected as PENDING
+        await().atMost(Duration.ofSeconds(5)).until(() ->
+                orderService.findOrderById(orderId).orElseThrow().status().equals("INVENTORY_RESERVED"));
+
         // 3. Cancel Order
         orderService.cancelOrder(orderId);
 
         // 4. Verify inventory is released
-        // This SHOULD FAIL until Task 7 is implemented
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
             InventoryService.InventoryStatus status = inventoryService.getInventoryStatus(productId);
             assertThat(status.reservedQuantity()).isEqualTo(initialReserved);

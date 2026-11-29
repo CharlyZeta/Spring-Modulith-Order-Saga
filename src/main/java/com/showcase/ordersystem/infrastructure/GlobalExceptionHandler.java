@@ -1,7 +1,7 @@
 package com.showcase.ordersystem.infrastructure;
 
 import com.showcase.ordersystem.inventory.InsufficientInventoryException;
-import com.showcase.ordersystem.orders.OrderNotCancellableException;
+import com.showcase.ordersystem.orders.OrderStateConflictException;
 import org.springframework.http.HttpStatus;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.http.ProblemDetail;
@@ -43,9 +43,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return problemDetail;
     }
 
-    @ExceptionHandler({OrderNotCancellableException.class, ObjectOptimisticLockingFailureException.class})
+    @ExceptionHandler({OrderStateConflictException.class, ObjectOptimisticLockingFailureException.class})
     public ProblemDetail handleConflict(RuntimeException ex) {
-        String detail = ex instanceof OrderNotCancellableException
+        String detail = ex instanceof OrderStateConflictException
                 ? ex.getMessage()
                 : "The resource was modified concurrently. Please retry.";
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, detail);

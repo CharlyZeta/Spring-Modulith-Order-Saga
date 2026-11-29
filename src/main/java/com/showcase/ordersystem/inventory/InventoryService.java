@@ -4,6 +4,7 @@ import com.showcase.ordersystem.inventory.internal.InventoryItem;
 import com.showcase.ordersystem.inventory.internal.InventoryRepository;
 import com.showcase.ordersystem.shared.InventoryReservedEvent;
 import com.showcase.ordersystem.shared.OrderCancelledEvent;
+import com.showcase.ordersystem.shared.OrderCompletedEvent;
 import com.showcase.ordersystem.shared.OrderCreatedEvent;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.extern.slf4j.Slf4j;
@@ -123,6 +124,19 @@ public class InventoryService {
                         item.quantity(), item.productId(), event.orderId());
             });
         });
+    }
+
+    /**
+     * Listens to OrderCompletedEvent: the confirmed reservation is consumed (stock sold).
+     */
+    @ApplicationModuleListener
+    void onOrderCompleted(OrderCompletedEvent event) {
+        log.info("Received order completed event for order: {}. Committing reservation.", event.orderId());
+
+        event.items().forEach(item -> inventoryRepository.findByProductId(item.productId()).ifPresent(inventoryItem -> {
+            inventoryItem.commitReservation(item.quantity());
+            inventoryRepository.save(inventoryItem);
+        }));
     }
 
     /**

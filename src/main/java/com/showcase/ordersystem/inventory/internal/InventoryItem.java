@@ -59,6 +59,16 @@ public class InventoryItem {
         this.lastUpdated = Instant.now();
     }
 
+    /** Reserved units become sold: they leave the reserved bucket and never return to available. */
+    public void commitReservation(int quantity) {
+        if (quantity > reservedQuantity) {
+            throw new IllegalStateException(String.format(
+                "Cannot commit %d units of product %s: only %d reserved", quantity, productId, reservedQuantity));
+        }
+        this.reservedQuantity -= quantity;
+        this.lastUpdated = Instant.now();
+    }
+
     @PrePersist
     @PreUpdate
     void updateTimestamp() {

@@ -23,6 +23,24 @@ class InventoryItemTest {
     }
 
     @Test
+    void commitReservationConsumesReservedStock() {
+        InventoryItem item = item(8, 2);
+
+        item.commitReservation(2);
+
+        assertThat(item.getAvailableQuantity()).isEqualTo(8);
+        assertThat(item.getReservedQuantity()).isZero();
+    }
+
+    @Test
+    void commitMoreThanReservedIsRejected() {
+        InventoryItem item = item(8, 2);
+
+        assertThatThrownBy(() -> item.commitReservation(3)).isInstanceOf(IllegalStateException.class);
+        assertThat(item.getReservedQuantity()).isEqualTo(2);
+    }
+
+    @Test
     void releaseMoreThanReservedIsRejectedWithoutChangingStock() {
         InventoryItem item = item(8, 2);
 

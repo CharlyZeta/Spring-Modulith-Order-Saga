@@ -51,19 +51,26 @@ class OrderFlowIntegrationTest {
                         "PROD-1", "Test Product", 2, new BigDecimal("100.00")))
         );
 
-        orderService.createOrder(request);
+        String orderId = orderService.createOrder(request);
 
-        // 2. Wait for completion (asynchronous saga)
+        // 2. Wait for the reservation (asynchronous saga)
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(orderService.findOrderById(orderId).orElseThrow().status())
+                        .isEqualTo(OrderStatus.INVENTORY_RESERVED.name()));
+
+        InventoryService.InventoryStatus reserved = inventoryService.getInventoryStatus("PROD-1");
+        assertThat(reserved.availableQuantity()).isEqualTo(8);
+        assertThat(reserved.reservedQuantity()).isEqualTo(2);
+
+        // 3. Confirm: the reservation is consumed (sold)
+        orderService.confirmOrder(orderId);
+
+        assertThat(orderService.findOrderById(orderId).orElseThrow().status()).isEqualTo(OrderStatus.COMPLETED.name());
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-            var orders = orderService.getOrdersByCustomer("CUST-1", org.springframework.data.domain.Pageable.unpaged());
-            assertThat(orders.getContent()).isNotEmpty();
-            assertThat(orders.getContent().get(0).status()).isEqualTo(OrderStatus.COMPLETED.name());
+            InventoryService.InventoryStatus sold = inventoryService.getInventoryStatus("PROD-1");
+            assertThat(sold.availableQuantity()).isEqualTo(8);
+            assertThat(sold.reservedQuantity()).isZero();
         });
-
-        // 3. Verify final state
-        InventoryService.InventoryStatus inventory = inventoryService.getInventoryStatus("PROD-1");
-        assertThat(inventory.availableQuantity()).isEqualTo(8);
-        assertThat(inventory.reservedQuantity()).isEqualTo(2);
     }
 
     @Test

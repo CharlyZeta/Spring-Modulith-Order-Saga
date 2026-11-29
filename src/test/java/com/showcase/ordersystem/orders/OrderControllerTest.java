@@ -55,9 +55,23 @@ class OrderControllerTest {
 
     @Test
     void cancelPendingOrderReturns409() throws Exception {
-        doThrow(new OrderNotCancellableException("o1", "PENDING")).when(orderService).cancelOrder("o1");
+        doThrow(new OrderStateConflictException("o1", "PENDING", "cancelled")).when(orderService).cancelOrder("o1");
 
         mockMvc.perform(post("/api/orders/o1/cancel"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void confirmReturns204() throws Exception {
+        mockMvc.perform(post("/api/orders/o3/confirm"))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void confirmCancelledOrderReturns409() throws Exception {
+        doThrow(new OrderStateConflictException("o4", "CANCELLED", "confirmed")).when(orderService).confirmOrder("o4");
+
+        mockMvc.perform(post("/api/orders/o4/confirm"))
                 .andExpect(status().isConflict());
     }
 

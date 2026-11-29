@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-29%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-37%20passed%2C%203%20skipped-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 
@@ -51,6 +51,8 @@ graph TD
     OS -->|Publishes| E3
     OS -->|Publishes| E4
     E3 -->|Consumed by| NS
+    E3 -->|Consumed by| IS
+    E4 -->|Consumed by| IS
     NS -->|Emits AMQP| RMQ
     OS -->|Transact via| OUTBOX
     IS -->|Transact via| OUTBOX
@@ -82,7 +84,12 @@ sequenceDiagram
         INV->>INV: Reserva stock atómicamente
         INV->>DB: Publica InventoryReservedEvent (success=true)
         DB-->>API: Dispara onInventoryReserved (success=true)
+        API->>DB: Actualiza Pedido a INVENTORY_RESERVED
+        Client->>API: POST /api/orders/{id}/confirm
         API->>DB: Actualiza Pedido a COMPLETED + OrderCompletedEvent
+        API-->>Client: 204 No Content
+        DB-->>INV: Dispara onOrderCompleted
+        INV->>INV: Consume la reserva (stock vendido)
         DB-->>NOTIF: Dispara onOrderCompleted
         NOTIF->>MQ: Envía mensaje a notification.email.queue
     end
@@ -162,7 +169,8 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 | `POST` | `/api/orders` | Crear un nuevo pedido | `X-Idempotency-Key` |
 | `GET` | `/api/orders/{orderId}` | Consultar pedido por ID | - |
 | `GET` | `/api/orders` | Listar todos los pedidos (Paginado) | - |
-| `POST` | `/api/orders/{orderId}/cancel` | Cancelar un pedido y liberar su stock. `204` si se canceló o ya estaba cancelado (idempotente), `404` si no existe, `409` si la reserva sigue en curso (`PENDING`) o hubo una modificación concurrente | - |
+| `POST` | `/api/orders/{orderId}/confirm` | Confirmar un pedido reservado (`INVENTORY_RESERVED` → `COMPLETED`) y consumir su stock. `204` si se confirmó o ya estaba confirmado, `404` si no existe, `409` si no tiene reserva activa (`PENDING`/`CANCELLED`) o hubo una modificación concurrente | - |
+| `POST` | `/api/orders/{orderId}/cancel` | Cancelar un pedido reservado y liberar su stock. `204` si se canceló o ya estaba cancelado (idempotente), `404` si no existe, `409` si la reserva sigue en curso (`PENDING`), ya fue confirmado (`COMPLETED`) o hubo una modificación concurrente | - |
 | `GET` | `/api/orders/customer/{customerId}` | Listar pedidos por cliente | - |
 
 ---

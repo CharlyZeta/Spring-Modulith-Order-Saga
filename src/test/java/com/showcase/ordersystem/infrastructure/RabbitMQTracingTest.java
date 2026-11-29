@@ -68,7 +68,7 @@ class RabbitMQTracingTest {
             originalTraceId = tracer.currentSpan().context().traceId();
             
             OrderCompletedEvent event = new OrderCompletedEvent(
-                    "order-test", "CUST-1", "test@test.com", Instant.now()
+                    "order-test", "CUST-1", "test@test.com", java.util.List.of(), Instant.now()
             );
 
             System.out.println("SENDER: TraceID=" + originalTraceId);
