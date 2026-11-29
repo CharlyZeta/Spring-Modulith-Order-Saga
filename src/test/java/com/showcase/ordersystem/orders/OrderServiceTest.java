@@ -2,6 +2,9 @@ package com.showcase.ordersystem.orders;
 
 import com.showcase.ordersystem.orders.internal.Order;
 import com.showcase.ordersystem.orders.internal.OrderRepository;
+import com.showcase.ordersystem.orders.internal.OrderStatus;
+import com.showcase.ordersystem.shared.OrderCancelledEvent;
+import jakarta.persistence.EntityNotFoundException;
 import com.showcase.ordersystem.shared.OrderCreatedEvent;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -15,8 +18,10 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -41,7 +46,8 @@ class OrderServiceTest {
 
     @BeforeEach
     void setUp() {
-        when(meterRegistry.counter(anyString())).thenReturn(counter);
+        // lenient: cancel tests never create orders, so the counter is unused there
+        lenient().when(meterRegistry.counter(anyString())).thenReturn(counter);
     }
 
     @Test
@@ -87,5 +93,53 @@ class OrderServiceTest {
         verify(orderRepository).save(any(Order.class));
         verify(eventPublisher).publishEvent(any(OrderCreatedEvent.class));
         verify(counter).increment();
+    }
+
+    private Order orderInStatus(OrderStatus status) {
+        Order order = Order.builder().id("order-1").customerId("CUST-1")
+                .totalAmount(new BigDecimal("10.00")).status(status).build();
+        when(orderRepository.findById("order-1")).thenReturn(Optional.of(order));
+        return order;
+    }
+
+    @Test
+    void cancelCompletedOrderReleasesInventory() {
+        Order order = orderInStatus(OrderStatus.COMPLETED);
+
+        orderService.cancelOrder("order-1");
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELLED);
+        verify(orderRepository).save(order);
+        verify(eventPublisher).publishEvent(any(OrderCancelledEvent.class));
+    }
+
+    @Test
+    void cancelAlreadyCancelledOrderIsNoOp() {
+        orderInStatus(OrderStatus.CANCELLED);
+
+        orderService.cancelOrder("order-1");
+
+        verify(orderRepository, never()).save(any());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void cancelPendingOrderIsRejected() {
+        Order order = orderInStatus(OrderStatus.PENDING);
+
+        assertThatThrownBy(() -> orderService.cancelOrder("order-1"))
+                .isInstanceOf(OrderNotCancellableException.class);
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void cancelUnknownOrderThrowsNotFound() {
+        when(orderRepository.findById("missing")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> orderService.cancelOrder("missing"))
+                .isInstanceOf(EntityNotFoundException.class);
+        verifyNoInteractions(eventPublisher);
     }
 }

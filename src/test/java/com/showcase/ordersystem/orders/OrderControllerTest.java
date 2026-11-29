@@ -9,10 +9,14 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import jakarta.persistence.EntityNotFoundException;
+
 import java.util.Optional;
 
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(OrderController.class)
@@ -39,5 +43,27 @@ class OrderControllerTest {
         mockMvc.perform(get("/api/orders/none")
                 .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void cancelUnknownOrderReturns404() throws Exception {
+        doThrow(new EntityNotFoundException("Order not found: none")).when(orderService).cancelOrder("none");
+
+        mockMvc.perform(post("/api/orders/none/cancel"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void cancelPendingOrderReturns409() throws Exception {
+        doThrow(new OrderNotCancellableException("o1", "PENDING")).when(orderService).cancelOrder("o1");
+
+        mockMvc.perform(post("/api/orders/o1/cancel"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void cancelReturns204() throws Exception {
+        mockMvc.perform(post("/api/orders/o2/cancel"))
+                .andExpect(status().isNoContent());
     }
 }

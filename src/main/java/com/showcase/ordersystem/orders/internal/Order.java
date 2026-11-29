@@ -1,5 +1,6 @@
 package com.showcase.ordersystem.orders.internal;
 
+import com.showcase.ordersystem.orders.OrderNotCancellableException;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -48,6 +49,9 @@ public class Order {
 
     private Instant completedAt;
 
+    @Version
+    private Long version; // Optimistic locking: concurrent cancels must not release stock twice
+
     public void addItem(OrderItem item) {
         items.add(item);
         item.setOrder(this);
@@ -60,6 +64,23 @@ public class Order {
 
     public void cancel(String reason) {
         this.status = OrderStatus.CANCELLED;
+    }
+
+    /**
+     * Manual cancellation requested by the client.
+     *
+     * @return true if reserved stock must be released (compensation), false if already cancelled
+     * @throws OrderNotCancellableException while the inventory reservation is still in progress
+     */
+    public boolean requestCancellation() {
+        return switch (status) {
+            case CANCELLED -> false;
+            case COMPLETED, INVENTORY_RESERVED -> {
+                this.status = OrderStatus.CANCELLED;
+                yield true;
+            }
+            case PENDING -> throw new OrderNotCancellableException(id, status.name());
+        };
     }
 
     @PrePersist

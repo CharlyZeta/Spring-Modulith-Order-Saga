@@ -148,11 +148,14 @@ public class OrderService {
     @Transactional
     public void cancelOrder(String orderId) {
         log.info("Manually cancelling order: {}", orderId);
-        orderRepository.findById(orderId).ifPresent(order -> {
-            order.setStatus(OrderStatus.CANCELLED);
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new EntityNotFoundException("Order not found: " + orderId));
+        if (order.requestCancellation()) {
             orderRepository.save(order);
             publishCancellationEvent(order);
-        });
+        } else {
+            log.info("Order {} already cancelled, nothing to do", orderId);
+        }
     }
 
     @Transactional(readOnly = true)
