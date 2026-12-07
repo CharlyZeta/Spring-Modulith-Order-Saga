@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.4.1-brightgreen?style=for-the-badge&logo=springboot)](https://spring.io/projects/spring-boot)
 [![Spring Modulith](https://img.shields.io/badge/Spring%20Modulith-1.3.1-blue?style=for-the-badge&logo=spring)](https://spring.io/projects/spring-modulith)
 [![CI Build](https://img.shields.io/github/actions/workflow/status/CharlyZeta/spring-modulith-order-saga/ci.yml?branch=main&style=for-the-badge&logo=github&label=CI%20Build)](https://github.com/CharlyZeta/spring-modulith-order-saga/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-68%20passed-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
+[![Tests Passing](https://img.shields.io/badge/Tests-76%20passed-success?style=for-the-badge&logo=junit5)](https://github.com/CharlyZeta/spring-modulith-order-saga)
 [![License](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 Este proyecto es una demostración de nivel profesional sobre cómo construir **Monolitos Modulares** modernos utilizando **Spring Modulith**, **RabbitMQ** y principios de **Domain-Driven Design (DDD)**. 
@@ -290,7 +290,7 @@ Cada decisión con lo que se descartó y lo que cuesta. Las brechas conocidas es
 |---|---|---|---|
 | 1 | **Monolito modular** (Spring Modulith) con límites verificados en test (`ModulithArchitectureTest`) | Microservicios desde el día 1 | Un solo deployable: los módulos escalan y se despliegan juntos. A cambio, sin red ni consistencia distribuida entre módulos; extraer uno más adelante es mover un paquete que ya se comunica solo por eventos. |
 | 2 | **Saga coreografiada** por eventos de dominio | Saga orquestada (un coordinador con máquina de estados) | El flujo completo no está en un solo lugar: se reparte entre listeners (por eso los diagramas). Agregar pasos sin un orquestador obliga a pensar cada evento nuevo. |
-| 3 | **Outbox con el Event Publication Registry** (la publicación se guarda en la misma transacción que el cambio) | Publicar al broker dentro de la transacción, o CDC con Debezium | Entrega **at-least-once**: los listeners tienen que tolerar duplicados. Con el `completion-mode` por defecto, la tabla `event_publication` conserva las filas completadas y crece. |
+| 3 | **Outbox con el Event Publication Registry** (la publicación se guarda en la misma transacción que el cambio) | Publicar al broker dentro de la transacción, o CDC con Debezium | Entrega **at-least-once**: cada listener tiene que tolerar duplicados. Inventario registra lo que hizo por orden (`inventory_reservations`), órdenes solo avanza desde `PENDING` y la proyección hace upserts; `InventoryIdempotencyTest` reentrega cada evento. Con el `completion-mode` por defecto, la tabla `event_publication` conserva las filas completadas y crece. |
 | 4 | **Confirmación explícita** (`INVENTORY_RESERVED` → `POST /confirm` → `COMPLETED`) | Completar la orden apenas se reserva | Una llamada más para el cliente. A cambio, cada reserva termina vendida **o** liberada, nunca las dos (con `@Version` en `Order`). |
 | 5 | **Bloqueo optimista** (`@Version`) en `Order` e `InventoryItem` | Bloqueo pesimista (`SELECT ... FOR UPDATE`) | Bajo contención real, una de dos operaciones concurrentes pierde: `409` en la API o reserva fallida en la saga. No hay espera ni deadlocks. |
 | 6 | **Broker detrás de un puerto** propio (`NotificationSender`), RabbitMQ por defecto y Kafka por perfil, con un contrato de integración propio (`NotificationMessage`) | Event externalization de Spring Modulith (publicar los eventos de dominio tal cual) | Más código (un adaptador por broker), pero el contrato externo no acopla a los consumidores a los eventos internos y cambiar de broker es un perfil. Rabbit sin publisher confirms: un mensaje que el broker pierde después de aceptarlo no se detecta. |
@@ -304,8 +304,7 @@ Cada decisión con lo que se descartó y lo que cuesta. Las brechas conocidas es
 | 14 | **H2 (modo PostgreSQL) para la suite principal**, Testcontainers para cada adaptador | PostgreSQL con Testcontainers en todos los tests | La suite corre rápido y sin Docker para la lógica, pero H2 no es PostgreSQL: la carrera de idempotencia y el bloqueo optimista se prueban contra H2. |
 
 ### Brechas conocidas
-* **Listeners de inventario no idempotentes:** si un `OrderCreatedEvent`, `OrderCompletedEvent` u `OrderCancelledEvent` se reentrega (at-least-once), inventario reserva, consume o libera otra vez. Las guardas evitan stock negativo, pero no distinguen de qué orden es cada unidad reservada. Falta registrar las reservas por `orderId`.
-* **El listener de órdenes no valida el estado previo:** un `InventoryReservedEvent` reentregado después de confirmar o cancelar devolvería la orden a `INVENTORY_RESERVED`.
+* **Órdenes en vuelo al migrar a V3:** la idempotencia de inventario se apoya en `inventory_reservations` (una fila por orden). Las órdenes reservadas antes de esa migración no tienen fila, así que su confirmación o cancelación no movería el stock.
 * **Las reservas no vencen:** una orden que nunca se confirma ni se cancela retiene su stock indefinidamente.
 * **`POST /api/inventory` no tiene autenticación ni validación** y el gateway lo expone: cualquiera puede cargar stock. No hay auth en el sistema todavía.
 * **Kafka sin indicador de salud:** con el perfil `kafka`, el readiness no ve al broker.

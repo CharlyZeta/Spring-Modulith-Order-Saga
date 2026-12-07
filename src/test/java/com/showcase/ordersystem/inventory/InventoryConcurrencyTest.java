@@ -50,7 +50,7 @@ class InventoryConcurrencyTest {
         AtomicInteger failureCount = new AtomicInteger(0);
 
         OrderCreatedEvent event = new OrderCreatedEvent(
-                "order-1", "CUST-1",
+                "order-conc-" + java.util.UUID.randomUUID(), "CUST-1",
                 List.of(new OrderCreatedEvent.OrderItem("PROD-CONC", 6, new BigDecimal("100.00"))),
                 new BigDecimal("600.00"), Instant.now()
         );

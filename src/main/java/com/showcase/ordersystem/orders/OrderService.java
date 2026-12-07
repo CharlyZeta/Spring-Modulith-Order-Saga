@@ -1,6 +1,5 @@
 package com.showcase.ordersystem.orders;
 
-import com.showcase.ordersystem.inventory.InsufficientInventoryException;
 import com.showcase.ordersystem.orders.internal.Order;
 import com.showcase.ordersystem.orders.internal.OrderItem;
 import com.showcase.ordersystem.orders.internal.OrderRepository;
@@ -132,6 +131,11 @@ public class OrderService {
                 event.orderId(), event.success());
 
         orderRepository.findById(event.orderId()).ifPresent(order -> {
+            if (order.getStatus() != OrderStatus.PENDING) {
+                // Redelivered event (at-least-once): the order already moved on, never roll it back
+                log.info("Order {} is {}, ignoring duplicate InventoryReservedEvent", order.getId(), order.getStatus());
+                return;
+            }
             if (event.success()) {
                 // Rest here until the client confirms (POST /confirm) or cancels
                 order.setStatus(OrderStatus.INVENTORY_RESERVED);

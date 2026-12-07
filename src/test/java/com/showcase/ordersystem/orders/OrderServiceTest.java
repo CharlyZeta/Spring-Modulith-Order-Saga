@@ -215,4 +215,15 @@ class OrderServiceTest {
         assertThatThrownBy(() -> orderService.createOrder(REQUEST, null))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
+
+    @Test
+    void redeliveredReservationEventNeverRollsAnOrderBack() {
+        Order order = orderInStatus(OrderStatus.COMPLETED);
+
+        orderService.onInventoryReserved(new com.showcase.ordersystem.shared.InventoryReservedEvent(
+                "order-1", "r1", true, null, java.time.Instant.now()));
+
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.COMPLETED);
+        verify(orderRepository, never()).save(any());
+    }
 }

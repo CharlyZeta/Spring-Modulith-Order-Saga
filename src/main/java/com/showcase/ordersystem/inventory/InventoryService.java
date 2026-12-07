@@ -2,6 +2,8 @@ package com.showcase.ordersystem.inventory;
 
 import com.showcase.ordersystem.inventory.internal.InventoryItem;
 import com.showcase.ordersystem.inventory.internal.InventoryRepository;
+import com.showcase.ordersystem.inventory.internal.InventoryReservation;
+import com.showcase.ordersystem.inventory.internal.InventoryReservationRepository;
 import com.showcase.ordersystem.shared.InventoryReservedEvent;
 import com.showcase.ordersystem.shared.OrderCancelledEvent;
 import com.showcase.ordersystem.shared.OrderCompletedEvent;
@@ -28,14 +30,17 @@ import java.util.UUID;
 public class InventoryService {
 
     private final InventoryRepository inventoryRepository;
+    private final InventoryReservationRepository reservationRepository;
     private final ApplicationEventPublisher eventPublisher;
     // Own template: mutating the shared TransactionTemplate bean would leak REQUIRES_NEW to every other user
     private final TransactionTemplate reservationTx;
 
     public InventoryService(InventoryRepository inventoryRepository,
+                            InventoryReservationRepository reservationRepository,
                             ApplicationEventPublisher eventPublisher,
                             PlatformTransactionManager transactionManager) {
         this.inventoryRepository = inventoryRepository;
+        this.reservationRepository = reservationRepository;
         this.eventPublisher = eventPublisher;
         this.reservationTx = new TransactionTemplate(transactionManager);
         this.reservationTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -50,6 +55,11 @@ public class InventoryService {
     @ApplicationModuleListener
     public void onOrderCreated(OrderCreatedEvent event) {
         log.info("Received order created event for order: {}", event.orderId());
+        if (reservationRepository.existsById(event.orderId())) {
+            // Redelivery: the first delivery already reserved (or failed) and published its result
+            log.info("Order {} already processed by inventory, ignoring duplicate OrderCreatedEvent", event.orderId());
+            return;
+        }
 
         String reservationId = UUID.randomUUID().toString();
         
@@ -76,20 +86,30 @@ public class InventoryService {
                     log.info("Reserved {} units of product {} for order {}",
                             item.quantity(), item.productId(), event.orderId());
                 }
+                reservationRepository.save(new InventoryReservation(event.orderId(), InventoryReservation.Status.RESERVED));
             });
             
             // If successful, publish success
             publishSuccess(event.orderId(), reservationId);
 
         } catch (InsufficientInventoryException e) {
-            publishFailure(event.orderId(), reservationId, e.getMessage());
+            fail(event.orderId(), reservationId, e.getMessage());
         } catch (EntityNotFoundException e) {
             log.error("Validation error for order {}: {}", event.orderId(), e.getMessage());
-            publishFailure(event.orderId(), reservationId, e.getMessage());
+            fail(event.orderId(), reservationId, e.getMessage());
         } catch (Exception e) {
             log.error("Unexpected error reserving inventory for order: {}", event.orderId(), e);
-            publishFailure(event.orderId(), reservationId, "Internal error: " + e.getMessage());
+            fail(event.orderId(), reservationId, "Internal error: " + e.getMessage());
         }
+    }
+
+    /**
+     * Records the failure too: otherwise a redelivery could reserve stock later
+     * for an order the saga already cancelled.
+     */
+    private void fail(String orderId, String reservationId, String reason) {
+        reservationRepository.save(new InventoryReservation(orderId, InventoryReservation.Status.FAILED));
+        publishFailure(orderId, reservationId, reason);
     }
 
     private void publishSuccess(String orderId, String reservationId) {
@@ -115,6 +135,9 @@ public class InventoryService {
     @ApplicationModuleListener
     void onOrderCancelled(OrderCancelledEvent event) {
         log.info("Received order cancelled event for order: {}. Releasing inventory.", event.orderId());
+        if (!settle(event.orderId(), InventoryReservation.Status.RELEASED)) {
+            return;
+        }
 
         event.items().forEach(item -> {
             inventoryRepository.findByProductId(item.productId()).ifPresent(inventoryItem -> {
@@ -132,11 +155,32 @@ public class InventoryService {
     @ApplicationModuleListener
     void onOrderCompleted(OrderCompletedEvent event) {
         log.info("Received order completed event for order: {}. Committing reservation.", event.orderId());
+        if (!settle(event.orderId(), InventoryReservation.Status.COMMITTED)) {
+            return;
+        }
 
         event.items().forEach(item -> inventoryRepository.findByProductId(item.productId()).ifPresent(inventoryItem -> {
             inventoryItem.commitReservation(item.quantity());
             inventoryRepository.save(inventoryItem);
         }));
+    }
+
+    /**
+     * Moves an active reservation to its final state, in the same transaction as the stock change.
+     * Returns false (do nothing) when there is no RESERVED row: duplicate event or never reserved.
+     */
+    private boolean settle(String orderId, InventoryReservation.Status target) {
+        return reservationRepository.findById(orderId)
+                .filter(reservation -> reservation.getStatus() == InventoryReservation.Status.RESERVED)
+                .map(reservation -> {
+                    reservation.setStatus(target);
+                    reservationRepository.save(reservation);
+                    return true;
+                })
+                .orElseGet(() -> {
+                    log.info("Order {} has no active reservation, skipping {} (duplicate event)", orderId, target);
+                    return false;
+                });
     }
 
     /**
