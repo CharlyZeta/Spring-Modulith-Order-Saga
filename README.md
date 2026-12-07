@@ -75,6 +75,10 @@ graph TD
 
 El sistema implementa una **Saga Coreografiada** mediante eventos de dominio con garantía de **Transactional Outbox**.
 
+![Saga coreografiada con outbox](docs/diagrams/saga-outbox.png)
+
+*Diagrama editable: [`docs/diagrams/saga-outbox.excalidraw`](docs/diagrams/saga-outbox.excalidraw) (abrir en [excalidraw.com](https://excalidraw.com)).*
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -125,7 +129,7 @@ Si un cliente intenta crear un pedido solicitando una cantidad superior al stock
 
 #### Ejemplo de Petición HTTP (`POST /api/orders`):
 ```bash
-curl -X POST http://localhost:8080/api/orders \
+curl -X POST http://localhost:8081/api/orders \
   -H "Content-Type: application/json" \
   -H "X-Idempotency-Key: idempotency-key-sample-123" \
   -d '{
@@ -133,8 +137,8 @@ curl -X POST http://localhost:8080/api/orders \
     "customerEmail": "cliente@test.com",
     "items": [
       {
-        "productId": "PROD-KEYBOARD",
-        "productName": "Keychron K2 Mechanical Keyboard",
+        "productId": "PROD-003",
+        "productName": "Keychron MX Mechanical",
         "quantity": 500,
         "unitPrice": 99.99
       }
@@ -144,8 +148,8 @@ curl -X POST http://localhost:8080/api/orders \
 
 #### Resultado en la Saga:
 1. El módulo de **Orders** registra el pedido en estado `PENDING`.
-2. El módulo de **Inventory** intenta reservar 500 unidades dentro de una transacción aislada (`@Transactional(propagation = Propagation.REQUIRES_NEW)`).
-3. Al detectar `availableQuantity < 500`, se lanza `InsufficientInventoryException`, revirtiendo la reserva y publicando `InventoryReservedEvent(success=false)`.
+2. El módulo de **Inventory** intenta reservar 500 unidades (el seed de `DataInitializer` carga 100) dentro de una transacción propia (`TransactionTemplate` con `REQUIRES_NEW`), separada de la del listener.
+3. Al detectar `availableQuantity < 500`, se lanza `InsufficientInventoryException`: se revierte solo la transacción de la reserva (ningún ítem queda reservado a medias) y, en la transacción del listener, se publica `InventoryReservedEvent(success=false)`.
 4. El módulo de **Orders** recibe la notificación de fallo y actualiza el pedido a **`CANCELLED`**.
 5. Ninguna notificación de compra es enviada al usuario.
 
@@ -157,13 +161,20 @@ El sistema implementa **Micrometer Tracing**, **Brave** y **Zipkin** con propaga
 
 ### ESTRUCTURA DE TRAZA EN ZIPKIN:
 ```text
-[POST /api/orders] ------------------------------------------------------------- (traceId: a1b2c3d4e5f6)
-  ├── [OrdersModule: createOrder & persist PENDING] --------------------------- (spanId: 101)
-  ├── [Spring Modulith: Outbox Event Publication] ----------------------------- (spanId: 102)
-  ├── [InventoryModule: onOrderCreated & reserve stock] ----------------------- (spanId: 103)
-  └── [NotificationsModule: onOrderCompleted -> RabbitMQ convertAndSend] ------ (spanId: 104)
-        └── [RabbitMQ Queue: notification.email.queue] ------------------------ (spanId: 105)
+[POST /api/orders] ------------------------------------------------------------- (traza 1)
+  ├── [OrdersModule: createOrder & persist PENDING]
+  ├── [Spring Modulith: Outbox Event Publication]
+  ├── [InventoryModule: onOrderCreated & reserve stock]
+  └── [OrdersModule: onInventoryReserved -> INVENTORY_RESERVED]
+
+[POST /api/orders/{id}/confirm] ------------------------------------------------ (traza 2)
+  ├── [OrdersModule: confirmOrder -> COMPLETED]
+  ├── [InventoryModule: onOrderCompleted -> commit reservation]
+  └── [NotificationsModule: onOrderCompleted -> RabbitMQ / Kafka send]
+        └── [notification.email.queue / topic notifications.email] -------- (header traceparent)
 ```
+
+`RabbitMQTracingTest` verifica que el listener del otro lado de RabbitMQ corre con el mismo `traceId` que el emisor. Cada línea de log lleva `[app, traceId, spanId, correlationId]`.
 
 ---
 
@@ -250,7 +261,7 @@ Tests: `GatewayResilienceTest` (retry de `GET`, `POST` sin retry, `500` sin toca
 
 ## 📜 9. API Documentation & Swagger UI
 
-La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger UI cuando la aplicación está en ejecución:
+La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger UI cuando la aplicación está en ejecución (directo en el servicio, `:8080`; el gateway no la expone):
 
 * **Swagger UI:** `http://localhost:8080/swagger-ui.html`
 * **OpenAPI Specs JSON:** `http://localhost:8080/api-docs`
@@ -265,6 +276,39 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 | `GET` | `/api/orders/customer/{customerId}` | Listar pedidos por cliente | - |
 | `GET` | `/api/order-views/{orderId}` | Vista CQRS del pedido (MongoDB) con estado y timeline. `404` si todavía no se proyectó | - |
 | `GET` | `/api/order-views?customerId=...` | Vistas de un cliente, paginadas, más recientes primero | - |
+| `GET` | `/api/inventory/{productId}` | Stock disponible y reservado de un producto | - |
+| `POST` | `/api/inventory` | Cargar stock de un producto (sin auth ni validación: ver brechas conocidas) | - |
+| `GET` | `/actuator/health/readiness` · `/liveness` | Probes para el orquestador (solo directo en `:8080`) | - |
+
+---
+
+## ⚖️ 10. Decisiones y trade-offs
+
+Cada decisión con lo que se descartó y lo que cuesta. Las brechas conocidas están al final: no se esconden.
+
+| # | Decisión | Alternativa descartada | Costo que se acepta |
+|---|---|---|---|
+| 1 | **Monolito modular** (Spring Modulith) con límites verificados en test (`ModulithArchitectureTest`) | Microservicios desde el día 1 | Un solo deployable: los módulos escalan y se despliegan juntos. A cambio, sin red ni consistencia distribuida entre módulos; extraer uno más adelante es mover un paquete que ya se comunica solo por eventos. |
+| 2 | **Saga coreografiada** por eventos de dominio | Saga orquestada (un coordinador con máquina de estados) | El flujo completo no está en un solo lugar: se reparte entre listeners (por eso los diagramas). Agregar pasos sin un orquestador obliga a pensar cada evento nuevo. |
+| 3 | **Outbox con el Event Publication Registry** (la publicación se guarda en la misma transacción que el cambio) | Publicar al broker dentro de la transacción, o CDC con Debezium | Entrega **at-least-once**: los listeners tienen que tolerar duplicados. Con el `completion-mode` por defecto, la tabla `event_publication` conserva las filas completadas y crece. |
+| 4 | **Confirmación explícita** (`INVENTORY_RESERVED` → `POST /confirm` → `COMPLETED`) | Completar la orden apenas se reserva | Una llamada más para el cliente. A cambio, cada reserva termina vendida **o** liberada, nunca las dos (con `@Version` en `Order`). |
+| 5 | **Bloqueo optimista** (`@Version`) en `Order` e `InventoryItem` | Bloqueo pesimista (`SELECT ... FOR UPDATE`) | Bajo contención real, una de dos operaciones concurrentes pierde: `409` en la API o reserva fallida en la saga. No hay espera ni deadlocks. |
+| 6 | **Broker detrás de un puerto** propio (`NotificationSender`), RabbitMQ por defecto y Kafka por perfil, con un contrato de integración propio (`NotificationMessage`) | Event externalization de Spring Modulith (publicar los eventos de dominio tal cual) | Más código (un adaptador por broker), pero el contrato externo no acopla a los consumidores a los eventos internos y cambiar de broker es un perfil. Rabbit sin publisher confirms: un mensaje que el broker pierde después de aceptarlo no se detecta. |
+| 7 | **Kafka con ack síncrono** (`acks=all`, espera hasta 10 s) | Fire-and-forget | Latencia por notificación y el hilo del listener bloqueado mientras espera (virtual thread, barato). A cambio, una falla del broker llega al registry y no se pierde en silencio. |
+| 8 | **Read model en MongoDB alimentado in-process** por listeners del módulo `orderview` | Consumir los eventos desde Kafka en un servicio aparte | El lado de lectura no escala por separado del de escritura. A cambio funciona igual con cualquier broker y hereda el outbox. Consistencia eventual; el estado se deriva del timeline para tolerar desorden y duplicados. |
+| 9 | **Gateway como app separada** (Spring Cloud Gateway, reactivo) | Gateway MVC embebido, o Nginx/Traefik | Un deployable más y Redis para el rate limit. Rate limit por IP: detrás de un load balancer todos comparten cupo (marcado `shortcut:` en el código). |
+| 10 | **Rate limit fail-open** (si Redis cae, se deja pasar) con timeouts de 300 ms | Fail-closed (rechazar todo si Redis cae) | Durante una caída de Redis no hay límite. Se prefiere disponibilidad del punto de entrada. |
+| 11 | **Retry solo para `GET`** en el gateway; los `POST` fallan rápido | Reintentar todo | El cliente ve el `503` de un `POST` y decide. Reintentar es seguro de su lado con `X-Idempotency-Key`. |
+| 12 | **Reprocesamiento periódico** de publicaciones incompletas (cada 60 s, con más de 2 min) | Reintentar solo al reiniciar | Un listener que tarde más de 2 min podría correr dos veces. Las notificaciones no se deduplican: el consumidor externo puede recibir alguna repetida. |
+| 13 | **Readiness sin MongoDB** | Health único | `/actuator/health` puede dar `DOWN` mientras la instancia sigue sirviendo escrituras: hay que mirar los probes, no el health agregado. |
+| 14 | **H2 (modo PostgreSQL) para la suite principal**, Testcontainers para cada adaptador | PostgreSQL con Testcontainers en todos los tests | La suite corre rápido y sin Docker para la lógica, pero H2 no es PostgreSQL: la carrera de idempotencia y el bloqueo optimista se prueban contra H2. |
+
+### Brechas conocidas
+* **Listeners de inventario no idempotentes:** si un `OrderCreatedEvent`, `OrderCompletedEvent` u `OrderCancelledEvent` se reentrega (at-least-once), inventario reserva, consume o libera otra vez. Las guardas evitan stock negativo, pero no distinguen de qué orden es cada unidad reservada. Falta registrar las reservas por `orderId`.
+* **El listener de órdenes no valida el estado previo:** un `InventoryReservedEvent` reentregado después de confirmar o cancelar devolvería la orden a `INVENTORY_RESERVED`.
+* **Las reservas no vencen:** una orden que nunca se confirma ni se cancela retiene su stock indefinidamente.
+* **`POST /api/inventory` no tiene autenticación ni validación** y el gateway lo expone: cualquiera puede cargar stock. No hay auth en el sistema todavía.
+* **Kafka sin indicador de salud:** con el perfil `kafka`, el readiness no ve al broker.
 
 ---
 
@@ -273,7 +317,7 @@ La documentación de los endpoints está disponible mediante OpenAPI 3 / Swagger
 * **Java 21** (con Virtual Threads habilitados).
 * **Spring Boot 3.4.1**.
 * **Spring Modulith 1.3.1** (Verificación arquitectónica y Event Publication Registry).
-* **RabbitMQ 3.x** (broker por defecto para notificaciones salientes, con Dead Letter Queue).
+* **RabbitMQ 3.13** (broker por defecto para notificaciones salientes, con Dead Letter Queue).
 * **Apache Kafka 3.8** (broker alternativo, se activa con el perfil `kafka`).
 * **Spring Cloud Gateway 2024.0.1** + **Redis 7** (entrada única, rate limiting, correlation id).
 * **Resilience4j 2.2** (circuit breaker, retry y time limiter en el gateway y en los envíos al broker).

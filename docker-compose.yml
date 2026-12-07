@@ -19,7 +19,7 @@ services:
       - order-network
 
   rabbitmq:
-    image: rabbitmq:3-management-alpine
+    image: rabbitmq:3.13-management-alpine   # same as the Testcontainers tests
     container_name: orderdb-rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: guest
