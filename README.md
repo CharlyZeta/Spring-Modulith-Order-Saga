@@ -342,6 +342,7 @@ docker compose --profile kafka up -d    # + Kafka
 ./mvnw spring-boot:run                          # servicio de pedidos en :8080
 ./mvnw -f gateway/pom.xml spring-boot:run       # API Gateway en :8081 (entrada pública)
 ```
+Los valores por defecto apuntan al `docker-compose`. Fuera de desarrollo local se pisan por variables de entorno: `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD`, `MONGODB_URI` y `ZIPKIN_ENDPOINT`. El log queda en `INFO`; para más detalle: `LOGGING_LEVEL_COM_SHOWCASE_ORDERSYSTEM=DEBUG`.
 
 ### 3. Ejecutar la Suite Completa de Tests:
 ```bash

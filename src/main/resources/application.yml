@@ -23,18 +23,17 @@ spring:
       enabled: true
 
   datasource:
-    url: jdbc:postgresql://localhost:5433/orderdb
-    username: orderuser
-    password: orderpass
+    # Defaults match docker-compose; override with env vars outside local dev
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/orderdb}
+    username: ${DB_USERNAME:orderuser}
+    password: ${DB_PASSWORD:orderpass}
     driver-class-name: org.postgresql.Driver
 
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
     properties:
       hibernate:
-        format_sql: true
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
   flyway:
@@ -47,10 +46,10 @@ spring:
       uri: ${MONGODB_URI:mongodb://localhost:27017/orderviews}
 
   rabbitmq:
-    host: localhost
-    port: 5672
-    username: guest
-    password: guest
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
     listener:
       simple:
         retry:
@@ -75,7 +74,7 @@ management:
       probability: 1.0
   zipkin:
     tracing:
-      endpoint: http://localhost:9411/api/v2/spans
+      endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
   endpoints:
     web:
       exposure:
@@ -132,6 +131,5 @@ logging:
   pattern:
     level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-},%X{correlationId:-}]"
   level:
-    com.showcase.ordersystem: DEBUG
-    org.springframework.modulith: DEBUG
-    org.springframework.amqp: DEBUG
+    # INFO by default; LOGGING_LEVEL_COM_SHOWCASE_ORDERSYSTEM=DEBUG to turn it up
+    com.showcase.ordersystem: INFO
